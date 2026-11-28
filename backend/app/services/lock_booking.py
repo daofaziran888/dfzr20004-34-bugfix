@@ -16,6 +16,8 @@ class LockBookingService(BaseModuleService):
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"申报过闸": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
     NEGATIVE_ACTIONS = []
+    # 申报过闸要送到船闸受理，默认 2 秒回执；受理时间以船闸实际收到为准。
+    ASYNC_ACTIONS = {"申报过闸": 2.0}
 
     REF_FIELDS = ["voyage_id"]
 

@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
+from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult, Receipt
 from app.services import service_for
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
@@ -94,5 +94,30 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    entry, message, receipt = service.run_action(
+        entry_id, payload.action.strip(),
+        accept_delay_seconds=payload.accept_delay_seconds,
+    )
+    return ActionResult(ok=entry is not None, message=message, entry=entry, receipt=receipt)
+
+
+@router.get("/{module}/receipts/{receipt_id}", response_model=Receipt)
+def get_receipt(module: str, receipt_id: str) -> dict[str, Any]:
+    """查一笔动作回执。回执按发起模块归口：拿航次的回执号问过闸模块一律 404。"""
+    service = require_service(module)
+    receipt = service.get_receipt(receipt_id)
+    if receipt is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"回执 {receipt_id} 不存在，或不属于{service.ENTITY}模块",
+        )
+    return receipt
+
+
+@router.get("/{module}/{entry_id}/receipts", response_model=list[Receipt])
+def list_entry_receipts(module: str, entry_id: int) -> list[dict[str, Any]]:
+    """列出本模块某条记录的全部动作回执（按提交先后）。"""
+    service = require_service(module)
+    if service.get_entry(entry_id) is None:
+        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
+    return service.list_receipts(entry_id)

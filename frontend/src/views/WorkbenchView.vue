@@ -70,15 +70,47 @@
       </tbody>
     </table>
 
+    <section v-if="dutyReceipts.length" class="receipt-tray" data-testid="receipt-tray">
+      <h3>值班回执</h3>
+      <p class="receipt-hint">同一值班窗口的动作回执，跨工作台保留；受理情况按回执所属模块查询。</p>
+      <ul class="receipt-list">
+        <li
+          v-for="item in dutyReceipts"
+          :key="item.localId"
+          class="receipt-item"
+          :data-testid="`receipt-${item.localId}`"
+          :data-state="item.state"
+        >
+          <span class="receipt-title">
+            {{ moduleName(item.moduleKey) }} #{{ item.entryId }} · {{ item.action }}
+          </span>
+          <span class="receipt-id">回执号：{{ item.receiptId ?? '—（未送达，无回执）' }}</span>
+          <span class="receipt-state" :data-state="item.state">{{ receiptStateLabels[item.state] }}</span>
+          <span class="receipt-time">提交：{{ formatTime(item.submittedAt) }}</span>
+          <span v-if="item.acceptedAt" class="receipt-time">受理：{{ formatTime(item.acceptedAt) }}</span>
+          <span class="receipt-message">{{ item.message }}</span>
+          <button
+            v-if="item.state === 'pending'"
+            class="link"
+            type="button"
+            :data-testid="`receipt-refresh-${item.localId}`"
+            @click="refreshDutyReceipt(item)"
+          >
+            查询受理情况
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
-        <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <h3>登记{{ createMeta.entity }}</h3>
+        <label v-for="field in createMeta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
           <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
         </label>
         <!-- 跨模块引用字段输入 -->
-        <label v-for="ref in refFields" :key="ref" class="create-field">
+        <label v-for="ref in createRefFields" :key="ref" class="create-field">
           <span>{{ ref }}</span>
           <input v-model="createValues[ref]" :data-testid="`create-${ref}`" :placeholder="`关联${ref}`" />
         </label>
@@ -99,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import {
   createEntry,
@@ -109,18 +141,30 @@ import {
   runAction as applyAction,
 } from '@/api/backend-service'
 import { fetchJson } from '@/api/client'
-import type { EntryRow } from '@/data/types'
+import {
+  dutyReceipts,
+  refreshDutyReceipt,
+  refreshPendingReceipts,
+  trackActionResult,
+  trackUndelivered,
+  type DutyReceiptState,
+} from '@/data/receipts'
+import type { EntryRow, ModuleMeta } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
-const meta = moduleMeta(props.moduleKey)
+
+// 工作台元数据跟着路由走：从航次切到过闸，列表、按钮、表单立即换成过闸的
+const meta = computed<ModuleMeta>(() => moduleMeta(props.moduleKey))
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
-const filterFields = meta.fields.slice(0, 3)
+const filterFields = computed(() => meta.value.fields.slice(0, 3))
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+// 登记表单只提交给打开它时的那个模块
+const createModuleKey = ref('')
 
 // 跨模块引用字段（从模块配置读取）
 const refFieldMap: Record<string, string[]> = {
@@ -143,7 +187,11 @@ const refFieldMap: Record<string, string[]> = {
   discharge: ['voyage_id', 'cargo_manifest_id'],
   season_ban: ['route_id'],
 }
-const refFields = computed(() => refFieldMap[meta.key] ?? [])
+const refFields = computed(() => refFieldMap[meta.value.key] ?? [])
+const createMeta = computed<ModuleMeta>(() =>
+  createModuleKey.value ? moduleMeta(createModuleKey.value) : meta.value,
+)
+const createRefFields = computed(() => refFieldMap[createMeta.value.key] ?? [])
 
 // Pipeline 面板
 const pipelineLabels: Record<string, { label: string; path: string }> = {
@@ -154,49 +202,62 @@ const pipelineLabels: Record<string, { label: string; path: string }> = {
   cargo_manifest: { label: '运单装卸核验', path: '/api/pipeline/manifest/' },
 }
 
-async function loadPipeline(row: EntryRow) {
-  const info = pipelineLabels[meta.key]
+async function loadPipeline(moduleKey: string, row: EntryRow) {
+  const info = pipelineLabels[moduleKey]
   if (!info) return
   try {
-    pipelineData.value = await fetchJson(`${info.path}${row.id}/full-track`)
-    showPipeline.value = true
+    await fetchJson(`${info.path}${row.id}/full-track`)
   } catch {
-    pipelineData.value = null
+    // pipeline 数据加载失败不影响主流程
   }
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  // 锁定发起模块：之后即使切走，这张表单也只提交给打开它的业务模块
+  createModuleKey.value = meta.value.key
+  createValues.value = Object.fromEntries(meta.value.fields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
 
-// 覆盖原 runAction 以显示 pipeline 提示
+// 动作按钮只向渲染它的模块提交：点击瞬间锁定模块与记录号
 async function runAction(action: string, row: EntryRow) {
+  const moduleKey = meta.value.key
+  const entryId = Number(row.id)
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
-    if (!result.ok) throw new Error(result.message)
-    // 执行成功后尝试刷新 pipeline 数据
-    if (pipelineLabels[meta.key]) {
-      await loadPipeline(row)
+    const result = await applyAction(moduleKey, entryId, action)
+    if (!result.ok) throw new Error(result.message) // 业务驳回只提示，不进回执夹
+    // 回执登记进值班回执夹（全局状态，跨工作台不丢）
+    trackActionResult(moduleKey, entryId, action, result)
+    // 迟到的响应只在仍停留在发起模块时才刷新本页，不许覆盖别的模块
+    if (props.moduleKey !== moduleKey) return
+    if (pipelineLabels[moduleKey]) {
+      await loadPipeline(moduleKey, row)
     }
     await reload()
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+    const detail = error instanceof Error ? error.message : '操作失败'
+    if (detail.startsWith('接口请求失败')) {
+      // 请求没送到服务端：只准记未送达，不能显示已受理
+      trackUndelivered(moduleKey, entryId, action, detail)
+    }
+    if (props.moduleKey === moduleKey) {
+      errorMessage.value = detail
+    }
   }
 }
 
 const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+  { label: meta.value.metrics[0], value: total.value },
+  { label: meta.value.metrics[1], value: rows.value.filter((row) => row.status === meta.value.statuses[1]).length },
   {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === meta.statuses[meta.statuses.length - 1]).length,
+    label: meta.value.metrics[2],
+    value: rows.value.filter((row) => row.status === meta.value.statuses[meta.value.statuses.length - 1]).length,
   },
 ])
 const statusSummary = computed(() =>
-  meta.statuses.map((status) => ({
+  meta.value.statuses.map((status) => ({
     status,
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
@@ -208,22 +269,29 @@ function resetFilters() {
 }
 
 async function exportRows() {
+  const moduleKey = meta.value.key
   errorMessage.value = ''
   try {
-    await downloadEntries(meta.key, filters.value)
+    await downloadEntries(moduleKey, filters.value)
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '导出失败'
+    if (props.moduleKey === moduleKey) {
+      errorMessage.value = error instanceof Error ? error.message : '导出失败'
+    }
   }
 }
 
 async function submitCreate() {
+  // 提交给打开表单的那个模块，而不是当前地址栏碰巧停在哪
+  const moduleKey = createModuleKey.value || meta.value.key
   creating.value = true
   errorMessage.value = ''
   try {
-    const result = await createEntry(meta.key, createValues.value)
+    const result = await createEntry(moduleKey, createValues.value)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
-    await reload()
+    if (props.moduleKey === moduleKey) {
+      await reload()
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
   } finally {
@@ -231,19 +299,104 @@ async function submitCreate() {
   }
 }
 
+// 列表请求序号：只有最新一次、且仍属于当前模块的响应允许落库到页面
+let listSeq = 0
+
 async function reload() {
+  const moduleKey = props.moduleKey
+  const seq = ++listSeq
   errorMessage.value = ''
   try {
-    const payload = await listEntries(meta.key, filters.value)
+    const payload = await listEntries(moduleKey, filters.value)
+    if (moduleKey !== props.moduleKey || seq !== listSeq) return // 迟到的响应直接丢弃
     rows.value = payload.items
     total.value = payload.total
   } catch (error) {
+    if (moduleKey !== props.moduleKey || seq !== listSeq) return
     errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
 }
 
-onMounted(reload)
+// 切换模块：换掉列表与表单状态、重新取数，并补查上一窗口留下的待受理回执
+watch(
+  () => props.moduleKey,
+  () => {
+    filters.value = {}
+    rows.value = []
+    total.value = 0
+    errorMessage.value = ''
+    showCreate.value = false
+    void reload()
+    void refreshPendingReceipts()
+  },
+)
+
+const receiptStateLabels: Record<DutyReceiptState, string> = {
+  pending: '待受理',
+  accepted: '已受理',
+  undelivered: '未送达',
+}
+
+function moduleName(key: string): string {
+  return moduleMeta(key).name
+}
+
+function formatTime(iso: string): string {
+  const match = /T(\d{2}:\d{2}:\d{2})/.exec(iso)
+  return match ? match[1] : iso
+}
+
+onMounted(() => {
+  void reload()
+  void refreshPendingReceipts()
+})
 </script>
 
 <style scoped>
+.receipt-tray {
+  margin-top: 1rem;
+  border: 1px solid #d7e0ea;
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  background: #f8fafc;
+}
+.receipt-tray h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.95rem;
+}
+.receipt-hint {
+  margin: 0 0 0.5rem;
+  color: #64748b;
+  font-size: 0.8rem;
+}
+.receipt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.receipt-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: baseline;
+  font-size: 0.85rem;
+}
+.receipt-state[data-state='accepted'] {
+  color: #15803d;
+  font-weight: 600;
+}
+.receipt-state[data-state='pending'] {
+  color: #b45309;
+  font-weight: 600;
+}
+.receipt-state[data-state='undelivered'] {
+  color: #b91c1c;
+  font-weight: 600;
+}
+.receipt-message {
+  color: #475569;
+}
 </style>

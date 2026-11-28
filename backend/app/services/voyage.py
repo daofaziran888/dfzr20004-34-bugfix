@@ -16,6 +16,8 @@ class VoyageService(BaseModuleService):
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"排定航次": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
     NEGATIVE_ACTIONS = []
+    # 排定航次要等船台回执才算数，默认 15 秒受理；回执未到前记录保持原状态。
+    ASYNC_ACTIONS = {"排定航次": 15.0}
 
     REF_FIELDS = ["vessel_id", "route_id"]
 

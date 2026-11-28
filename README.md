@@ -74,6 +74,12 @@ npm run dev
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
 - 每个模块仍保留独立`backend/app/services/<模块>.py`；纯前端保留
   `frontend/src/domain/<模块>.ts`，负责各模块的业务逻辑。
-- 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
+- 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message, receipt }`。
+- 动作回执：每笔动作登记一张回执（`receipt_id` 全局唯一），需要外部受理方
+  （船台/船闸）确认的动作先返回 `state=pending`，受理后转 `accepted`，
+  `accepted_at` 记受理方实际受理的时刻。查回执走 `GET /api/{module}/receipts/{receipt_id}`，
+  回执按发起模块归口，跨模块查询返回 404；`GET /api/{module}/{id}/receipts` 列出某条记录的全部回执。
+- 前端`src/data/receipts.ts`是值班回执夹：同一值班窗口的回执跨工作台保留，
+  请求未送达服务端的动作只记「未送达」，不显示已受理。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
 

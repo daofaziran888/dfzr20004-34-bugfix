@@ -30,9 +30,9 @@ def _get(module: str, entry_id: int) -> dict:
     return resp.json()
 
 
-def _action(module: str, entry_id: int, action: str) -> dict:
-    """对记录执行动作。"""
-    resp = client.post(f"/api/{module}/{entry_id}/actions", json={"action": action})
+def _action(module: str, entry_id: int, action: str, **extra) -> dict:
+    """对记录执行动作。extra 可传 accept_delay_seconds=0 强制同步受理。"""
+    resp = client.post(f"/api/{module}/{entry_id}/actions", json={"action": action, **extra})
     assert resp.status_code == 200
     return resp.json()
 
@@ -392,8 +392,8 @@ def test_status_flow_with_cross_ref():
         "vessel_id": vessel_id, "route_id": route_id,
     })
 
-    # 状态流转
-    _action("voyage", voyage_id, "排定航次")
+    # 状态流转（排定航次默认要等船台回执，这里指定同步受理来验证流转本身）
+    _action("voyage", voyage_id, "排定航次", accept_delay_seconds=0)
     voyage = _get("voyage", voyage_id)
     assert voyage["status"] == "已确认"
     # 验证跨模块引用未丢失

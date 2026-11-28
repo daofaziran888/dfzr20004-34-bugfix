@@ -27,9 +27,22 @@ export type PageResult = {
   size: number
 }
 
+export type ActionReceipt = {
+  receipt_id: string
+  module: string
+  entity: string
+  entry_id: number
+  action: string
+  state: 'pending' | 'accepted'
+  submitted_at: string
+  accepted_at: string | null
+  message: string
+}
+
 export type ActionResult = {
   ok: boolean
   message: string
+  receipt?: ActionReceipt | null
 }
 
 export type OverviewResult = {

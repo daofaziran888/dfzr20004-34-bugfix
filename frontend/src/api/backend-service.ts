@@ -1,6 +1,6 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type { ActionReceipt, ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
 
 export { moduleMeta }
 
@@ -34,6 +34,13 @@ export async function runAction(
     method: 'POST',
     body: JSON.stringify({ action }),
   })
+  return await response.json()
+}
+
+export async function fetchReceipt(key: string, receiptId: string): Promise<ActionReceipt> {
+  // 回执只能向发起它的模块查询：key 必须来自回执本身，不能用当前页面的模块
+  const response = await request(`/api/${key}/receipts/${receiptId}`)
+  if (!response.ok) throw new Error(`回执 ${receiptId} 在 ${key} 模块查不到`)
   return await response.json()
 }
 
